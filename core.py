@@ -32,6 +32,10 @@ pdfmetrics.registerFont(UnicodeCIDFont(FONT_NAME))
 POSITIONS = ["左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中", "右下"]
 
 
+class Cancelled(Exception):
+    """用户点了取消"""
+
+
 @dataclass
 class PdfInfo:
     path: str
@@ -58,6 +62,24 @@ def _reader(path: str) -> PdfReader:
     if reader.is_encrypted:
         raise ValueError(f"《{Path(path).name}》是加密 PDF，需要密码才能处理，请先解密。")
     return reader
+
+
+def _writer_from(reader: PdfReader, path: str) -> PdfWriter:
+    """把整份 PDF 装进一个 writer，使页面归属 writer（merge_page 的前提）。
+
+    pypdf 7 起，对没挂到 writer 上的页面调 merge_page 会直接抛错，
+    所以这里统一先克隆到 writer 再改。
+    """
+    try:
+        writer = PdfWriter(clone_from=str(path))
+        if len(writer.pages) == len(reader.pages):
+            return writer
+    except Exception:
+        pass
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    return writer
 
 
 def _ensure_new_output(out_path: str, inputs: list[str]) -> Path:
@@ -301,13 +323,29 @@ def watermark_pdf(
     start_page: int = 1,
     over: bool = True,
     log=None,
+    progress=None,
+    should_stop=None,
 ) -> dict:
     reader = _reader(path)
     total = len(reader.pages)
-    writer = PdfWriter()
+    # 关键：页面必须先归 writer 所有，才能 merge_page。
+    # pypdf 7 起，对"未挂到 writer 上的页面"调 merge_page 会直接报错。
+    writer = _writer_from(reader, path)
+    pages = list(writer.pages)
     stamped = 0
+    name = Path(path).name
+    size_mb = Path(path).stat().st_size / 1024 / 1024
+    if log:
+        log(f"开始：{name}（{total} 页，{size_mb:.1f} MB）")
 
-    for index, page in enumerate(reader.pages, start=1):
+    # 水印文字里没有占位符时，所有页共用一个 overlay，快很多
+    can_reuse = not any(k in text_template for k in ("{page}", "{total}", "{date}", "{filename}"))
+    cached_overlay = None
+    cached_size = None
+
+    for index, page in enumerate(pages, start=1):
+        if should_stop is not None and should_stop():
+            raise Cancelled("已取消")
         if index >= max(1, int(start_page)):
             text = (
                 text_template.replace("{page}", str(index))
@@ -317,16 +355,24 @@ def watermark_pdf(
             )
             width = float(page.mediabox.width)
             height = float(page.mediabox.height)
-            overlay = _make_overlay(width, height, text, position, font_size, opacity, rotation)
+            if can_reuse and cached_overlay is not None and cached_size == (width, height):
+                overlay = cached_overlay
+            else:
+                overlay = _make_overlay(width, height, text, position, font_size, opacity, rotation)
+                if can_reuse:
+                    cached_overlay, cached_size = overlay, (width, height)
             page.merge_page(overlay, over=over)
             stamped += 1
-        writer.add_page(page)
+        if progress is not None and (index % 20 == 0 or index == total):
+            progress(f"  {name}：{index}/{total} 页")
 
+    if log:
+        log(f"  写出文件…（{stamped} 页）")
     out = _ensure_new_output(out_path, [path])
     with open(out, "wb") as f:
         writer.write(f)
     if log:
-        log(f"{Path(path).name}：{stamped} 页已加水印 -> {Path(out).name}")
+        log(f"  完成：{name} -> {Path(out).name}")
     return {"pages": stamped, "output": str(out)}
 
 
@@ -342,20 +388,45 @@ def watermark_many(
     start_page: int = 1,
     over: bool = True,
     log=None,
+    progress=None,
+    should_stop=None,
 ) -> dict:
     out_root = Path(out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     total_pages = 0
     outputs = []
-    for path in paths:
+    failed = []
+    count = len(paths)
+    for order, path in enumerate(paths, start=1):
+        if should_stop is not None and should_stop():
+            raise Cancelled("已取消")
+        if log:
+            log(f"[{order}/{count}] {Path(path).name}")
         out_file = out_root / f"{Path(path).stem}{suffix}.pdf"
-        result = watermark_pdf(
-            path, str(out_file), text_template, position, font_size,
-            opacity, rotation, start_page, over, log=log,
-        )
+        try:
+            result = watermark_pdf(
+                path, str(out_file), text_template, position, font_size,
+                opacity, rotation, start_page, over,
+                log=log, progress=progress, should_stop=should_stop,
+            )
+        except Cancelled:
+            raise
+        except Exception as exc:  # 单个文件坏了不影响后面的
+            failed.append({"file": Path(path).name, "error": str(exc)})
+            if log:
+                log(f"  跳过：{exc}")
+            continue
         total_pages += result["pages"]
         outputs.append(result["output"])
-    return {"files": len(paths), "pages": total_pages, "outputs": outputs}
+    if failed and log:
+        log(f"有 {len(failed)} 个文件没处理成功，其余已完成。")
+    return {
+        "files": count,
+        "done": len(outputs),
+        "pages": total_pages,
+        "outputs": outputs,
+        "failed": failed,
+    }
 
 
 # ---------------- 提取文字 ----------------------------

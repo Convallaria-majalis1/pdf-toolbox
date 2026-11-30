@@ -1,14 +1,13 @@
-# PDF 批处理器
+# PDF 批处理器 v1.0
 
-> 合并、拆分、加水印、提取文字——四个最常被问到的 PDF 需求，一个双击即用的工具。
-> 所有结果都写成新文件，原始 PDF 不会被改动。
+> 合并、拆分、加水印、提取文字——四个最常被问到的 PDF 需求，一个双击即用的工具。所有结果都写成新文件，原始 PDF 不会被改动。
 
-**[⬇ 下载 PdfToolbox（Windows 免安装）](https://github.com/Convallaria-majalis1/pdf-toolbox/releases/latest)**　·　Win10 / Win11 64 位　·　不需要装 Python
+[⬇ 下载 Windows 免安装版（v1.0.0）](https://github.com/Convallaria-majalis1/pdf-toolbox/releases/latest)　·　Win10 / Win11 64 位　·　不需要装 Python
 
-<!-- 截图：截好后把图片放进 docs/ 目录，再删掉这两行注释符号
-![主界面](docs/main.png)
-![水印效果](docs/watermark.png)
--->
+<!-- 截图放这里，建议两张并排或上下：
+     ![主界面](screenshots/main.png)
+     ![水印效果](screenshots/watermark.png)
+     文件放 screenshots/ 目录，宽度 1200px 左右 -->
 
 ---
 
@@ -31,8 +30,8 @@ PDF 在办公里是最麻烦的格式：不能直接改、拆开要靠付费软�
 
 ## 下载与使用
 
-1. 到 [Releases](https://github.com/Convallaria-majalis1/pdf-toolbox/releases/latest) 下载 zip，解压
-2. 双击 `PdfToolbox.exe`，不需要安装，也不需要装 Python
+1. 到 [Releases](https://github.com/Convallaria-majalis1/pdf-toolbox/releases/latest) 下载 `PdfToolbox.exe`
+2. 双击运行，不需要安装，也不需要装 Python
 
 > 首次运行时 Windows 可能弹"Windows 已保护你的电脑"（因为 exe 没有代码签名证书）。点"更多信息" → "仍要运行"即可，这是所有未签名小程序的正常现象。
 > 程序完全本地运行，不联网，不上传任何文件。可以断网测试。
@@ -127,6 +126,8 @@ python core.py info 示例PDF\合同_2026.pdf
 
 ## 能做什么 / 不做什么
 
+说清楚边界，避免期待落空：
+
 | 能做 | 不做 |
 |---|---|
 | 合并、拆分、提取页 | OCR（把扫描图片识别成文字） |
@@ -166,18 +167,46 @@ pdf-toolbox/
 
 界面与逻辑分离：`core.py` 不依赖 tkinter，可以单独作为库调用或走命令行。
 
+
+
 ---
 
-## 同系列
 
-- [table-merger](https://github.com/Convallaria-majalis1/table-merger) —— 表格合并清洗器
-- [file-renamer](https://github.com/Convallaria-majalis1/file-renamer) —— 批量重命名 / 归档器
+## 依赖版本说明（报错必看）
+
+水印功能依赖 pypdf 的 `PageObject.merge_page()`。**pypdf 7.0 起**，对"没有挂到 writer 上的页面"调这个方法会直接报错：
+
+```
+Calling PageObject.replace_contents() for pages not assigned to a writer is deprecated
+and has been removed in pypdf 7.0.0.
+```
+
+v1.2 已改为"先把整份 PDF 克隆进 writer，再在 writer 的页面上加水印"，pypdf 5.x 和 7.x 都实测通过。
+
+如果你手上的旧版还报这个错，两个办法任选：
+
+1. 用 v1.2（推荐），不用管 pypdf 版本
+2. 或者把依赖降回去：`pip install "pypdf>=4,<7"`
+
+`requirements.txt` 里现在写的是 `pypdf>=4.0`，装上最新版也能跑。
+
+---
+
+## 常见问题：加水印一直在转，半天没反应怎么办
+
+1. **先看有没有进度**。v1.1 起日志会显示「20/200 页」，只要数字在变就是在干活，等着就行。
+2. **数字不动**，打开任务管理器看 `PdfToolbox.exe` 的 CPU：
+   - 0%：卡在系统层（文件在网络盘/同步盘、或被杀毒软件拦），把 PDF 复制到本地磁盘再试。
+   - 单核 100% 但不动：这个 PDF 结构异常，pypdf 解析卡住了，换用「拆分」或先用其他工具另存一份再处理。
+3. **点「取消」**，会停在这一页之后，已经写出的文件保留。
+4. **先拿示例 PDF 试一遍**（示例PDF/里那 3 个）。示例 1 秒完成，说明程序没问题，是那个文件的事。
+
+参考速度：普通 200 页 PDF 加水印约 0.6 秒；固定文字（不含 {page}）约 0.2 秒；单个文件失败会自动跳过，不影响后面的文件。
 
 ---
 
 ## 版权
 
-源码公开用于展示与学习，版权归作者所有。
-未经书面许可，不得用于商业转售、二次分发，或作为付费产品交付给第三方。
+源码公开仅用于展示与学习，未经许可不得用于商业转售。
 
 有定制需求（批量压缩、图片水印、PDF 转 Word 等）可在 [Issues](https://github.com/Convallaria-majalis1/pdf-toolbox/issues) 留言。

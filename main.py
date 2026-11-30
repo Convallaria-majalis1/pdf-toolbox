@@ -18,7 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import core
 
-APP_TITLE = "PDF 批处理器 v1.0"
+APP_TITLE = "PDF 批处理器 v1.2"
 
 
 def app_dir() -> Path:
@@ -121,6 +121,8 @@ class App:
         self.root = root
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.last_output_dir = ""
+        self._cancel = threading.Event()
+        self._cancel_btn = None
 
         root.title(APP_TITLE)
         root.geometry("1060x860")
@@ -343,6 +345,8 @@ class App:
                         variable=self.var_mark_over).pack(side="left")
         self.btn_mark = ttk.Button(row4, text="开始加水印", command=self.do_mark)
         self.btn_mark.pack(side="right", padx=8)
+        self.btn_mark_cancel = ttk.Button(row4, text="取消", command=self.request_cancel, state="disabled")
+        self.btn_mark_cancel.pack(side="right")
 
     def do_mark(self):
         files = self.mark_files.paths()
@@ -367,19 +371,45 @@ class App:
             messagebox.showwarning("参数有误", "字号、透明度、角度、起始页需要填数字。")
             return
 
+        # 开工前先把总页数算出来，让人心里有数
+        pages = 0
+        unreadable = []
+        for path in files:
+            try:
+                info = core.pdf_info(path)
+                if info.pages == 0:
+                    unreadable.append(Path(path).name)
+                else:
+                    pages += info.pages
+            except Exception as exc:
+                unreadable.append(f"{Path(path).name}（{exc}）")
+        self._log(f"准备处理 {len(files)} 个文件，共约 {pages} 页"
+                  + (f"；{len(unreadable)} 个文件读不了，会被跳过" if unreadable else ""))
+        if pages > 3000 and not messagebox.askyesno(
+            "页数比较多", f"总共约 {pages} 页，可能要等几分钟。现在开始吗？"
+        ):
+            return
+
         def task():
             return core.watermark_many(
                 files, out_dir, text, position=self.var_mark_pos.get(),
                 font_size=size, opacity=opacity, rotation=rotation,
-                start_page=start_page, over=self.var_mark_over.get(), log=self._log,
+                start_page=start_page, over=self.var_mark_over.get(),
+                log=self._log, progress=self._log, should_stop=self._cancel.is_set,
             )
 
-        self._start_task(self.btn_mark, task, lambda result: self._mark_done(result, out_dir))
+        self._start_task(self.btn_mark, task, lambda result: self._mark_done(result, out_dir),
+                         cancel_button=self.btn_mark_cancel)
 
     def _mark_done(self, result, out_dir):
         self.last_output_dir = out_dir
-        self._log(f"加水印完成：{result['files']} 个文件、共 {result['pages']} 页")
-        messagebox.showinfo("完成", f"已处理 {result['pages']} 页，保存到：\n{out_dir}")
+        failed = result.get("failed") or []
+        self._log(f"加水印完成：{result['done']}/{result['files']} 个文件、共 {result['pages']} 页")
+        msg = f"已处理 {result['pages']} 页（{result['done']} 个文件），保存到：\n{out_dir}"
+        if failed:
+            names = "\n".join(f"· {item['file']}：{item['error']}" for item in failed[:5])
+            msg += f"\n\n有 {len(failed)} 个文件没成功：\n{names}"
+        messagebox.showinfo("完成", msg)
 
     # ---------------- 提取文字 ----------------
     def _build_text_tab(self):
@@ -454,31 +484,50 @@ class App:
             pass
         self.root.after(150, self._poll_log)
 
-    def _start_task(self, button, func, on_success):
+    def request_cancel(self):
+        self._cancel.set()
+        self._log("已请求取消，正在停下（当前这一页做完就停）…")
+
+    def _start_task(self, button, func, on_success, cancel_button=None):
         original_text = button.cget("text")
         button.configure(state="disabled", text="处理中…")
+        self._cancel.clear()
+        if cancel_button is not None:
+            cancel_button.configure(state="normal")
 
         def worker():
             try:
                 result = func()
+            except core.Cancelled:
+                self.root.after(0, lambda: self._task_cancelled(button, original_text, cancel_button))
             except Exception as e:
-                self.root.after(0, lambda: self._task_failed(button, str(e), original_text))
+                self.root.after(0, lambda: self._task_failed(button, str(e), original_text, cancel_button))
             else:
-                self.root.after(0, lambda: self._task_ok(button, result, on_success, original_text))
+                self.root.after(0, lambda: self._task_ok(button, result, on_success, original_text, cancel_button))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _task_ok(self, button, result, on_success, original_text):
+    def _task_ok(self, button, result, on_success, original_text, cancel_button=None):
         button.configure(state="normal", text=original_text)
+        if cancel_button is not None:
+            cancel_button.configure(state="disabled")
         try:
             on_success(result)
         except Exception as e:
             messagebox.showerror("出错", str(e))
 
-    def _task_failed(self, button, message, original_text):
+    def _task_failed(self, button, message, original_text, cancel_button=None):
         button.configure(state="normal", text=original_text)
+        if cancel_button is not None:
+            cancel_button.configure(state="disabled")
         self._log(f"处理失败：{message}")
         messagebox.showerror("处理失败", message)
+
+    def _task_cancelled(self, button, original_text, cancel_button=None):
+        button.configure(state="normal", text=original_text)
+        if cancel_button is not None:
+            cancel_button.configure(state="disabled")
+        self._log("已取消。已经写出的文件会保留，不需要可以手动删掉。")
 
     def open_last_output(self):
         if self.last_output_dir and Path(self.last_output_dir).exists():
